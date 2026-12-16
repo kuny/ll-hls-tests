@@ -78,22 +78,31 @@ Mac の LAN IP（`http://192.168.1.x:8080/`）で、画面表示、同一オリ�
 | `#EXT-X-TARGETDURATION` / EXTINF | 1 / 1.0 | 5 / 5.0 | （未確認） |
 | `CAN-SKIP-UNTIL` | 6 | 30 | — |
 | PART-TARGET | 0.2 | 0.2 | — |
-| 再生 → 初回フレーム | 0.68〜1.95 秒（10/10 成功） | 0.68〜4.7 秒（成功時） | 未試験 |
-| 再生開始の失敗 | 0/10 | **4/12**（VHS code 3） | 未試験 |
-| 目視の遅延（再生成功後） | 0〜1 秒 | 約 1 秒（映像 13:44:32 / clock 13:44:33.0） | 未試験 |
+| 再生開始の失敗（補正なし） | 0/10 | **4/12**（VHS code 3） | 未試験 |
+| 再生 → 初回フレーム（補正なし） | 0.68〜1.95 秒 | 0.68〜4.7 秒（成功時） | 未試験 |
+| 再生開始の失敗（**開始位置補正あり**） | 0/10 | **0/15** | **0/7** |
+| 再生 → 初回フレーム（補正あり） | 0.14〜0.30 秒 | 0.14〜0.31 秒 | 0.28〜0.30 秒 |
+| 最新 PART との差（補正あり、再生 2 秒後） | 0.39〜0.75 秒 | 0.43〜0.85 秒 | 0.36〜0.78 秒 |
+| 目視の遅延（補正あり） | 0〜1 秒 | 0〜1 秒（映像 14:05:16 / clock 14:05:16.5） | — |
 
 観察:
 
 - MediaMTX のセグメントはキーフレーム単位なので、`hlsSegmentDuration: 1s` でも 5 秒 GOP ではセグメント 5 秒。パートは 200ms のままなので、再生できれば遅延は 1 秒 GOP と同程度だった。
 - FFmpeg B は RTSP 接続後の最初のキーフレームまで JPEG を出せないため、初回 JPEG・Running が GOP 長だけ遅れる（起動タイムアウト 30 秒内）。LL-HLS 準備完了も最初のセグメント完成（GOP 長）を待つ。
-- **5 秒 GOP での VHS 再生開始失敗**: Video.js のデバッグログでは `SegmentLoader[main] > error occurred: No sync info found while using media sequence sync` が繰り返され、`PlaybackWatcher > main loader stalled download exclusion` で唯一のプレイリストが除外され `MEDIA_ERR_DECODE (code 3) No available working or supported playlists` になる。プロキシ経由の要求はすべて 200（プレイリスト・パートの取得失敗ではない）。画面は設計どおり JPEG にフォールバックし、再度「再生」で開始できる場合が多い。実カメラ（5 秒 GOP）で VHS を使う場合の検討事項。原因の切り分け（VHS のオプション、hls.js やネイティブ再生との比較、MediaMTX の設定）は未実施。
+- **5 秒 GOP での VHS 再生開始失敗（補正前）**: `SegmentLoader[main] > error occurred: No sync info found while using media sequence sync` の繰り返し → `PlaybackWatcher > main loader stalled download exclusion` で唯一のプレイリストが除外され `MEDIA_ERR_DECODE (code 3) No available working or supported playlists`。プロキシ経由の要求はすべて 200。
+  - 単純な自動再試行（1 秒後に作り直し、3 回まで）では解消しない。失敗した回は 3 回の再試行もすべて失敗することが多かった。
+- **原因（VHS 3.17.5 のソースとデバッグログで確認）**:
+  1. 作成途中のセグメント（MediaMTX が `#EXT-X-PART` だけを出し、EXTINF がまだない）の長さを VHS は TARGETDURATION とみなす（`video.es.js`: `preloadSegment.duration = media.targetDuration`）。初回のライブ位置（seekable 終端 = 想定終端 − PART-HOLD-BACK 0.5）は実在する最新 PART より最大 TARGETDURATION − 0.5 秒先になり（例: 最新 PART 36.0 に対し開始位置 39.5）、その時刻の PART が届くまで「No sync info」を繰り返す。
+  2. その時刻の PART が届くと取得・追加を始めるが、GOP の途中の PART（`INDEPENDENT=YES` はセグメント先頭の PART だけ）はデコードできずバッファが増えない。VHS は「バッファが増えない追加」が 10 回続くとプレイリストを除外する（`checkSegmentDownloads_`）。PART 200ms では、開始位置から次のキーフレームまで約 2 秒以上あると失敗する。GOP 1 秒では起こらない。
+- **回避策（app.js `watchLiveStart`、プレイリストは書き換えない）**: VHS の初回シーク直後に、最新セグメントの先頭（＝キーフレーム）へ戻してデコードを確実に始め、初回フレーム後にバッファが最新 PART に追いついたら、バッファ内のライブ端（最新 PART − PART-HOLD-BACK）へ 1 回だけ進める。初回フレームは 0.3 秒程度、遅延は 1 秒 GOP と同程度になった。保険として初回フレーム前のエラーに限り 1 秒後に最大 3 回自動再試行する（補正後の試験では一度も発動していない）。
+- 画面の「最新 PART との差」は、VHS の想定終端から作成途中セグメントの未着分を差し引いた最新 PART 終端と currentTime の差（補正前の「seekable 終端との差」は最大 TARGETDURATION 過大になるため置き換えた）。
 
 ## 5. 未確認事項・次の実験候補
 
 - Safari / iOS（ネイティブ HLS、HTTPS 必須の可能性）— 別の TLS 実験として扱う。
 - 複数ブラウザタブからの同時トグル（API 並列試験のみ実施）。
 - サブ秒精度の遅延測定（ミリ秒焼き込み・時計同期）。
-- 5 秒 GOP での VHS 再生開始失敗の原因切り分け、10 秒 GOP でのブラウザ再生。segment・part の変更による遅延・安定性の比較、`hlsAlwaysRemux: false`（オンデマンド remux）との比較。
+- 開始位置補正の長時間・多数回での確認、hls.js やネイティブ再生（Safari）との比較。segment・part の変更による遅延・安定性の比較、`hlsAlwaysRemux: false`（オンデマンド remux）との比較。
 - HLS 直接アクセス（`docker run --network ll-hls-lab_media curlimages/curl ... http://mediamtx:8888/...`）とプロキシ経由の取得時間の系統的比較。
 - 長時間連続稼働、通信断（ネットワーク遅延・切断の注入）。
 - Raspberry Pi 5（Linux arm64）での動作。

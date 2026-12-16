@@ -147,7 +147,7 @@ HLS のセグメント・パート長は `mediamtx/mediamtx.yml`（`hlsSegmentDu
 
 - MediaMTX v1.22.1 は HLS セグメントへの `Range` 要求に 206 を返さず全体を 200 で返す（プロキシは Range を転送している。単体テストで確認）。
 - 画面上の時刻は秒単位。サブ秒の遅延測定には別途ミリ秒表示・時計同期の検討が必要。
-- Video.js の liveTracker はシーク可能範囲が約 7 秒と狭いため追跡状態にならない。画面の「seekable 終端との差」は `seekable().end() - currentTime()` で、真のエンドツーエンド遅延ではない。
+- Video.js の liveTracker はシーク可能範囲が約 7 秒と狭いため追跡状態にならない。画面の「最新 PART との差」はプレイリスト上の最新 PART 終端と `currentTime()` の差で、真のエンドツーエンド遅延ではない。
 - Safari / iOS および HTTPS（Apple 環境の LL-HLS）は未検証（別実験として扱う）。
-- キーフレーム間隔 5 秒では、Video.js 8.24.2（VHS 3.17.5）の再生開始が断続的に失敗する（約 1/3。`No sync info found while using media sequence sync` の繰り返し → `stalled download exclusion` → code 3「No available working or supported playlists」）。再度「再生」で開始できることが多い。1 秒では未発生。詳細は docs/experiments.md。
+- Video.js 8.24.2（VHS 3.17.5）は作成途中のセグメントの長さを TARGETDURATION とみなすため、GOP が長いと LL-HLS の再生開始位置が実在する最新 PART より先になり、さらに GOP 途中の PART から始めてデコードできず、code 3 で失敗する（補正なしでは 5 秒 GOP で 4/12）。プレイヤー側で「最新セグメント先頭（キーフレーム）から開始 → 初回フレーム後にバッファ内のライブ端へ進める」補正を入れて回避している（5 秒 15/15・10 秒 7/7 成功、初回フレーム約 0.3 秒）。初回フレーム前のエラーは最大 3 回自動再試行する。詳細は docs/experiments.md。
 - Web ファイルはイメージに焼き込むため、画面を変更したら `make up` で再ビルドが必要。

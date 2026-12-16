@@ -60,6 +60,10 @@
 | CPU / メモリ（Running、docker stats） | liveserver 合計 約 53%（FFmpeg A 41%、B 11%、Go 0.6%）/ 171MiB、mediamtx 約 3.6% / 102MiB |
 | CPU / メモリ（Stopped） | liveserver 0.1% / 12MiB、mediamtx 0.2% / 72MiB |
 
+### LAN 公開（`LISTEN_HOST=0.0.0.0`）の確認
+
+Mac の LAN IP（`http://192.168.1.x:8080/`）で、画面表示、同一オリジンの ON/OFF（202）、クロスオリジン PUT 拒否（403）、ブラウザでの LL-HLS 再生（初回フレーム 0.69 秒、HLS 要求はすべて同じ IP の `/hls/`）を確認。**他の物理端末（スマートフォン等）からの確認は未実施**。
+
 ## 4. 未確認事項・次の実験候補
 
 - Safari / iOS（ネイティブ HLS、HTTPS 必須の可能性）— 別の TLS 実験として扱う。

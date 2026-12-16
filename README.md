@@ -16,6 +16,22 @@ make ps      # コンテナと liveserver 内のプロセス（FFmpeg の有無�
 make down    # 停止（子プロセスは B → A の順に回収される）
 ```
 
+### LAN の他端末から使う
+
+既定ではこの Mac（`127.0.0.1:8080`）からのみ開ける。他の端末から使う場合は `.env` に次を書いて `make up`:
+
+```sh
+LISTEN_HOST=0.0.0.0
+```
+
+他端末から `http://<Mac の IP>:8080/` を開く（IP は `ipconfig getifaddr en0` で確認）。戻すときは行を消すか `127.0.0.1` にして `make up`。
+
+- 認証はないため、同じネットワークの誰でも実験の ON/OFF と視聴ができる。信頼できるネットワークでのみ使うこと。
+- 操作 API の同一オリジン検査は IP でアクセスしても機能する（ページと同じ `http://<IP>:8080` からの操作は許可、他オリジンは 403）。
+- macOS のファイアウォールが Docker への着信許可を求めることがある。
+- iPhone/iPad の Safari はネイティブ HLS 再生になり、HTTP では低遅延にならない可能性がある（未検証）。
+- MediaMTX の RTSP/HLS ポートは引き続きホストへ公開されない。
+
 画面操作:
 
 1. 実験トグル **ON** … FFmpeg A/B を起動。Running になるまで静止画のみ更新（自動再生しない）。
@@ -87,6 +103,8 @@ docs/experiments.md            試験記録・観察値・未確認事項
 - Video.js は v10 系も公開されているが、仕様の参照先である VHS（`@videojs/http-streaming`）を同梱する 8.x 系を採用。LL-HLS のオプション名は VHS 3.x の `html5.vhs.llhls`（既定 true）で、旧 VHS 2.x の `experimentalLLHLS` ではない（同梱コードで確認）。
 
 ## 設定
+
+`LISTEN_HOST`（既定 `127.0.0.1`）はホスト側の公開アドレス（上記「LAN の他端末から使う」）。
 
 固定値（API・環境変数から変更不可）: RTSP `rtsp://mediamtx:8554/test`、HLS 上流 `http://mediamtx:8888`、JPEG `/data/live.jpg`、FFmpeg パス、フォント、listen `:8080`。
 

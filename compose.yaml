@@ -24,7 +24,8 @@ services:
       # 起動順のみ。配信可能かどうかは LiveServer が RTSP/HLS を実際に確認して判断する。
       - mediamtx
     ports:
-      - "127.0.0.1:8080:8080"
+      # 既定はこの Mac からのみ。LAN の他端末から使う場合は .env で LISTEN_HOST=0.0.0.0
+      - "${LISTEN_HOST:-127.0.0.1}:8080:8080"
     environment:
       TZ: Asia/Tokyo
       VIDEO_WIDTH: ${VIDEO_WIDTH:-1280}

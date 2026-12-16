@@ -17,9 +17,11 @@ import (
 )
 
 type fakeExp struct {
-	mu      sync.Mutex
-	enabled bool
-	calls   int
+	mu       sync.Mutex
+	enabled  bool
+	calls    int
+	keyframe *int
+	err      error
 }
 
 func (f *fakeExp) Status() experiment.Status {
@@ -28,13 +30,19 @@ func (f *fakeExp) Status() experiment.Status {
 	return experiment.Status{Enabled: f.enabled, State: experiment.StateStopped}
 }
 
-func (f *fakeExp) SetEnabled(e bool) (experiment.Status, bool) {
+func (f *fakeExp) SetEnabled(e bool, keyframe *int) (experiment.Status, bool, error) {
 	f.mu.Lock()
 	f.calls++
+	f.keyframe = keyframe
+	if f.err != nil {
+		err := f.err
+		f.mu.Unlock()
+		return f.Status(), false, err
+	}
 	changed := f.enabled != e
 	f.enabled = e
 	f.mu.Unlock()
-	return f.Status(), changed
+	return f.Status(), changed, nil
 }
 
 var (
@@ -106,6 +114,8 @@ func TestPutExperiment(t *testing.T) {
 		`{"enabled": true}{"enabled": 1}`: "trailing",
 		`{"enabled": null}`:               "required",
 		`[true]`:                          "invalid JSON",
+		`{"enabled": true, "keyframeIntervalSec": 1.5}`: "invalid JSON",
+		`{"enabled": true, "keyframeIntervalSec": "5"}`: "invalid JSON",
 	}
 	before := exp.calls
 	for b, want := range bad {
@@ -247,5 +257,29 @@ func TestStatusJSONShape(t *testing.T) {
 	}
 	if resp.Header.Get("Cache-Control") != "no-store" {
 		t.Error("status must not be cached")
+	}
+}
+
+func TestPutExperimentKeyframe(t *testing.T) {
+	srv, exp, _ := setup(t)
+	u := srv.URL + "/api/experiment"
+
+	resp, body := do(t, "PUT", u, `{"enabled": true, "keyframeIntervalSec": 5}`, jsonHdr)
+	if resp.StatusCode != http.StatusAccepted || exp.keyframe == nil || *exp.keyframe != 5 {
+		t.Fatalf("ON with keyframe: %d %s (keyframe %v)", resp.StatusCode, body, exp.keyframe)
+	}
+	resp, _ = do(t, "PUT", u, `{"enabled": false}`, jsonHdr)
+	if resp.StatusCode != http.StatusAccepted || exp.keyframe != nil {
+		t.Fatalf("OFF without keyframe should pass nil: %d %v", resp.StatusCode, exp.keyframe)
+	}
+	for err, code := range map[error]int{
+		experiment.ErrKeyframeOutOfRange: http.StatusBadRequest,
+		experiment.ErrKeyframeConflict:   http.StatusConflict,
+	} {
+		exp.err = err
+		resp, body := do(t, "PUT", u, `{"enabled": true, "keyframeIntervalSec": 99}`, jsonHdr)
+		if resp.StatusCode != code || !strings.Contains(body, "keyframe") {
+			t.Errorf("%v: %d %s", err, resp.StatusCode, body)
+		}
 	}
 }

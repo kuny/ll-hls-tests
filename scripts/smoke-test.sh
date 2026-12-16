@@ -64,6 +64,11 @@ gen0=$(field generation)
 check "不正 JSON → 400" [ "$(put 'nope')" = 400 ]
 check "未知フィールド → 400" [ "$(put '{"enabled":true,"cmd":"sh"}')" = 400 ]
 check "enabled 欠落 → 400" [ "$(put '{}')" = 400 ]
+check "キーフレーム間隔 範囲外 → 400" [ "$(put '{"enabled":true,"keyframeIntervalSec":11}')" = 400 ]
+check "キーフレーム間隔 小数 → 400" [ "$(put '{"enabled":true,"keyframeIntervalSec":2.5}')" = 400 ]
+c=$(put '{"enabled":false,"keyframeIntervalSec":1}')
+check "OFF のまま次回のキーフレーム間隔を 1 秒に設定（$c）" sh -c "[ $c = 200 ] || [ $c = 202 ]"
+check "keyframeIntervalSec = 1" [ "$(field keyframeIntervalSec)" = 1 ]
 check "Content-Type 不正 → 415" [ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data '{"enabled":true}' "$BASE/api/experiment")" = 415 ]
 check "クロスオリジン PUT → 403" [ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' -H 'Origin: http://evil.example' --data '{"enabled":true}' "$BASE/api/experiment")" = 403 ]
 check "POST → 405" [ "$(code -X POST "$BASE/api/experiment")" = 405 ]
@@ -139,6 +144,25 @@ for cycle in $(seq 1 "$CYCLES"); do
   curl -fsS -D "$TMP/h" -o "$TMP/last.jpg" "$BASE/live.jpg" || : >"$TMP/h"
   check "停止後の live.jpg は最後の実画像" grep -qi '^x-snapshot-source: live' "$TMP/h"
 done
+
+step "キーフレーム間隔 5 秒で開始"
+check "PUT ON (keyframeIntervalSec=5) → 202" [ "$(put '{"enabled":true,"keyframeIntervalSec":5}')" = 202 ]
+check "Running へ遷移（40 秒以内）" wait_state running 40
+check "sessionKeyframeIntervalSec = 5" [ "$(field sessionKeyframeIntervalSec)" = 5 ]
+pargs=$(docker compose exec -T liveserver ps -eo args | grep -- '-f lavfi' || :)
+fps=$(printf '%s' "$pargs" | sed -n 's/.*testsrc2=size=[0-9x]*:rate=\([0-9]*\).*/\1/p')
+check "FFmpeg A は -g/-keyint_min = 5 秒 × ${fps:-?}fps" sh -c "printf '%s' \"\$1\" | grep -q -- \"-g \$2 -keyint_min \$2 \"" _ "$pargs" "$((5 * ${fps:-0}))"
+check "ON のまま別の間隔 → 409" [ "$(put '{"enabled":true,"keyframeIntervalSec":1}')" = 409 ]
+check "同じ間隔の再送 → 200（冪等）" [ "$(put '{"enabled":true,"keyframeIntervalSec":5}')" = 200 ]
+echo "    timings: $(status | tr -d '\n ' | sed 's/.*"timings":\({[^}]*}\).*/\1/')"
+sleep 6
+m=$(curl -fsS -L "$H/index.m3u8" | grep -v '^#' | grep . | head -1)
+curl -fsS "$H/$m" -o "$TMP/media5.m3u8" || : >"$TMP/media5.m3u8"
+check "EXT-X-TARGETDURATION:5（セグメントはキーフレーム単位）" grep -q '^#EXT-X-TARGETDURATION:5$' "$TMP/media5.m3u8"
+check "PART は 200ms のまま" grep -q 'PART-TARGET=0.2' "$TMP/media5.m3u8"
+check "PUT OFF (keyframeIntervalSec=1) → 202" [ "$(put '{"enabled":false,"keyframeIntervalSec":1}')" = 202 ]
+check "Stopped へ遷移（20 秒以内）" wait_state stopped 20
+check "FFmpeg プロセスなし" [ "$(ffmpeg_count)" = 0 ]
 
 step "T09 ON/OFF 連打（並列）"
 for i in $(seq 1 30); do

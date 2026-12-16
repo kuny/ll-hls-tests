@@ -20,7 +20,7 @@ import (
 // Experiment は実験マネージャのうち API が使う部分。
 type Experiment interface {
 	Status() experiment.Status
-	SetEnabled(enabled bool) (experiment.Status, bool)
+	SetEnabled(enabled bool, keyframeSec *int) (experiment.Status, bool, error)
 }
 
 // Options は Handler の依存。
@@ -82,6 +82,8 @@ func NewHandler(o Options) http.Handler {
 
 type putRequest struct {
 	Enabled *bool `json:"enabled"`
+	// KeyframeIntervalSec は任意。FFmpeg A のキーフレーム間隔（秒、整数）。範囲は Manager が検証する。
+	KeyframeIntervalSec *int `json:"keyframeIntervalSec"`
 }
 
 func (o Options) putExperiment(w http.ResponseWriter, r *http.Request) {
@@ -110,7 +112,18 @@ func (o Options) putExperiment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": `field "enabled" (boolean) is required`})
 		return
 	}
-	st, changed := o.Experiment.SetEnabled(*req.Enabled)
+	st, changed, err := o.Experiment.SetEnabled(*req.Enabled, req.KeyframeIntervalSec)
+	switch {
+	case errors.Is(err, experiment.ErrKeyframeOutOfRange):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	case errors.Is(err, experiment.ErrKeyframeConflict):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	code := http.StatusOK
 	if changed {
 		code = http.StatusAccepted // 状態変更は非同期に進む

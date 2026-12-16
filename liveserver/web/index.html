@@ -11,6 +11,10 @@
   <main class="lab">
     <header class="bar">
       <h1>LL-HLS Laboratory</h1>
+      <label class="keyframe" title="FFmpeg A のキーフレーム間隔（GOP）。実験 OFF の間だけ変更でき、次の ON から反映されます">
+        <span>キーフレーム</span>
+        <select id="keyframe" aria-label="キーフレーム間隔（秒）" disabled></select>
+      </label>
       <label class="toggle" title="配信元（FFmpeg A/B）の開始・停止">
         <span>実験</span>
         <span class="toggle-off">OFF</span>
@@ -36,6 +40,7 @@
 
     <dl class="info">
       <dt>表示モード</dt><dd id="mode">JPEG</dd>
+      <dt>キーフレーム</dt><dd id="keyframeInfo">---</dd>
       <dt>最終取得</dt><dd><span id="snapTime">---</span> <span id="snapNote" class="muted"></span></dd>
       <dt>Browser clock</dt><dd><span id="clock" class="clock">--:--:--.- JST</span></dd>
       <dt>起動計測</dt><dd id="timings" class="muted">---</dd>

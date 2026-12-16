@@ -14,6 +14,7 @@
     still: $('still'), videoHost: $('videoHost'), badge: $('badge'), message: $('message'),
     mode: $('mode'), snapTime: $('snapTime'), snapNote: $('snapNote'), clock: $('clock'),
     timings: $('timings'), playStats: $('playStats'), play: $('play'), back: $('back'),
+    keyframe: $('keyframe'), keyframeInfo: $('keyframeInfo'),
   };
 
   // ---- 配信元の状態（サーバー） ----
@@ -21,6 +22,7 @@
   let serverReachable = true;
   let toggleBusy = false;
   let lastState = null;
+  let keyframeDirty = false; // OFF 中にこのタブで選んだ値（次の ON で送る）を保持する
 
   // ---- 表示状態（このタブ） ----
   // 'jpeg': 静止画 / 'loading': 再生準備中（静止画を表示） / 'video': LL-HLS 再生中
@@ -171,11 +173,13 @@
       const res = await fetch('/api/experiment', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled }),
+        // ON のときだけキーフレーム間隔を送る（目標 ON 中の変更はサーバーが 409 で拒否する）
+        body: JSON.stringify(enabled ? { enabled, keyframeIntervalSec: Number(ui.keyframe.value) } : { enabled }),
         cache: 'no-store',
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      if (enabled) keyframeDirty = false;
       applyStatus(body);
     } catch (e) {
       message = { kind: 'error', text: `実験の切り替えに失敗しました: ${e.message}` };
@@ -233,6 +237,24 @@
 
     if (!toggleBusy && st) ui.toggle.checked = st.enabled;
     ui.toggle.disabled = toggleBusy || !st;
+
+    // キーフレーム間隔: 選択肢はサーバーの許容範囲から作る。目標 ON の間は変更不可でサーバー値を表示
+    if (st && st.keyframeIntervalRangeSec && ui.keyframe.options.length === 0) {
+      const [lo, hi] = st.keyframeIntervalRangeSec;
+      for (let k = lo; k <= hi; k++) ui.keyframe.add(new Option(`${k} 秒`, String(k)));
+    }
+    if (st && (!keyframeDirty || st.enabled)) {
+      ui.keyframe.value = String(st.keyframeIntervalSec);
+      keyframeDirty = false;
+    }
+    ui.keyframe.disabled = toggleBusy || !st || st.enabled;
+    if (st && st.sessionKeyframeIntervalSec != null) {
+      const active = st.state === 'starting' || st.state === 'running';
+      ui.keyframeInfo.textContent = `${st.sessionKeyframeIntervalSec} 秒${active ? '' : '（前回のセッション）'}`
+        + (!st.enabled && ui.keyframe.value !== String(st.sessionKeyframeIntervalSec) ? ` → 次回 ${ui.keyframe.value} 秒` : '');
+    } else {
+      ui.keyframeInfo.textContent = st ? `未配信（次回 ${ui.keyframe.value || st.keyframeIntervalSec} 秒）` : '---';
+    }
 
     ui.play.disabled = !streamReady() || view !== 'jpeg';
     ui.back.disabled = view === 'jpeg';
@@ -303,6 +325,7 @@
   requestAnimationFrame(tick);
 
   ui.toggle.addEventListener('change', () => setExperiment(ui.toggle.checked));
+  ui.keyframe.addEventListener('change', () => { keyframeDirty = true; render(); });
   ui.play.addEventListener('click', startPlayback);
   ui.back.addEventListener('click', () => backToJpeg(null));
 

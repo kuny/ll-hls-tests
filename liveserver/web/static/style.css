@@ -34,6 +34,10 @@ h1 { font-size: 20px; margin: 0; letter-spacing: .02em; }
 
 .muted { color: var(--muted); }
 
+/* --- keyframe --- */
+.keyframe { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 13px; color: var(--muted); }
+.keyframe select { font: inherit; padding: 2px 4px; }
+
 /* --- toggle --- */
 .toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; position: relative; }
 .toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }

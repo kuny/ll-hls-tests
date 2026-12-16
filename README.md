@@ -34,6 +34,7 @@ LISTEN_HOST=0.0.0.0
 
 画面操作:
 
+0. **キーフレーム**（右上、1〜10 秒）… FFmpeg A のキーフレーム間隔。実験 OFF の間だけ選べ、次の ON から反映（GOP = 秒 × fps、シーンカットによる追加キーフレームなし）。実カメラの 1 秒・5 秒 GOP の比較用。
 1. 実験トグル **ON** … FFmpeg A/B を起動。Running になるまで静止画のみ更新（自動再生しない）。
 2. **▶ 再生** … Running かつ LL-HLS 準備完了で有効。`/hls/test/index.m3u8` を Video.js で再生。
 3. **静止画に戻る** … プレイヤーを破棄して HLS 取得を止める。配信元と JPEG 更新は継続。
@@ -66,7 +67,7 @@ flowchart LR
 | `GET /live.jpg` | 最新 JPEG（無ければ待機用 JPEG）。`X-Snapshot-Source: live/placeholder`、`X-Snapshot-Updated-At`（ファイル mtime） |
 | `GET/HEAD /hls/test/<file>` | MediaMTX `http://mediamtx:8888/test/<file>` へのリバースプロキシ。Running 以外は 503 |
 | `GET /api/experiment` | 実験状態 |
-| `PUT /api/experiment` | `{"enabled": true\|false}` 目標状態の変更（変化あり 202 / 冪等で変化なし 200） |
+| `PUT /api/experiment` | `{"enabled": true\|false, "keyframeIntervalSec": 1〜10（任意）}` 目標状態の変更（変化あり 202 / 冪等で変化なし 200）。目標 ON のまま別の間隔は 409、範囲外・非整数は 400 |
 | `GET /healthz` | LiveServer 自身の疎通 |
 | `GET /static/...` | app.js / style.css / Video.js（コンテナから配信。外部 CDN 不使用） |
 
@@ -114,11 +115,13 @@ docs/experiments.md            試験記録・観察値・未確認事項
 |---|---|---|
 | VIDEO_WIDTH / VIDEO_HEIGHT | 1280 / 720 | 160–3840 / 120–2160、偶数 |
 | VIDEO_FPS | 30 | 1–60 |
-| VIDEO_GOP | 30 | 1–600 フレーム |
+| KEYFRAME_INTERVAL_SEC | 1 | 1–10 秒。キーフレーム間隔の**既定値**（画面・API で開始ごとに変更可）。旧 `VIDEO_GOP` は廃止 |
 | SNAPSHOT_INTERVAL_SEC | 1 | 1–60 |
 | START_TIMEOUT_SEC | 30 | 5–300 |
 | STOP_GRACE_SEC | 5 | 1–30 |
 | HLS_PROXY_TIMEOUT_SEC | 20 | 5–120 |
+
+キーフレーム間隔だけはコンテナを再作成せずに試せるよう、画面（API）から開始ごとに選ぶ。MediaMTX のセグメントはキーフレームでしか切れないため、5 秒 GOP では `hlsSegmentDuration: 1s` のままでもセグメントは 5 秒（`#EXT-X-TARGETDURATION:5`）になる。パートは 200ms のまま。
 
 HLS のセグメント・パート長は `mediamtx/mediamtx.yml`（`hlsSegmentDuration: 1s` / `hlsPartDuration: 200ms` / `hlsSegmentCount: 7`）で変更する。
 
@@ -146,4 +149,5 @@ HLS のセグメント・パート長は `mediamtx/mediamtx.yml`（`hlsSegmentDu
 - 画面上の時刻は秒単位。サブ秒の遅延測定には別途ミリ秒表示・時計同期の検討が必要。
 - Video.js の liveTracker はシーク可能範囲が約 7 秒と狭いため追跡状態にならない。画面の「seekable 終端との差」は `seekable().end() - currentTime()` で、真のエンドツーエンド遅延ではない。
 - Safari / iOS および HTTPS（Apple 環境の LL-HLS）は未検証（別実験として扱う）。
+- キーフレーム間隔 5 秒では、Video.js 8.24.2（VHS 3.17.5）の再生開始が断続的に失敗する（約 1/3。`No sync info found while using media sequence sync` の繰り返し → `stalled download exclusion` → code 3「No available working or supported playlists」）。再度「再生」で開始できることが多い。1 秒では未発生。詳細は docs/experiments.md。
 - Web ファイルはイメージに焼き込むため、画面を変更したら `make up` で再ビルドが必要。

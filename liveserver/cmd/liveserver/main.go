@@ -38,11 +38,12 @@ const (
 )
 
 type settings struct {
-	Width, Height, FPS, GOP int
-	SnapshotInterval        int
-	StartTimeout            time.Duration
-	StopGrace               time.Duration
-	ProxyTimeout            time.Duration
+	Width, Height, FPS int
+	KeyframeSec        int // 既定のキーフレーム間隔（秒）。画面/API から開始ごとに変更できる
+	SnapshotInterval   int
+	StartTimeout       time.Duration
+	StopGrace          time.Duration
+	ProxyTimeout       time.Duration
 }
 
 func envInt(name string, def, min, max int, errs *[]string) int {
@@ -64,7 +65,7 @@ func loadSettings() (settings, error) {
 		Width:            envInt("VIDEO_WIDTH", 1280, 160, 3840, &errs),
 		Height:           envInt("VIDEO_HEIGHT", 720, 120, 2160, &errs),
 		FPS:              envInt("VIDEO_FPS", 30, 1, 60, &errs),
-		GOP:              envInt("VIDEO_GOP", 30, 1, 600, &errs),
+		KeyframeSec:      envInt("KEYFRAME_INTERVAL_SEC", 1, minKeyframeSec, maxKeyframeSec, &errs),
 		SnapshotInterval: envInt("SNAPSHOT_INTERVAL_SEC", 1, 1, 60, &errs),
 		StartTimeout:     time.Duration(envInt("START_TIMEOUT_SEC", 30, 5, 300, &errs)) * time.Second,
 		StopGrace:        time.Duration(envInt("STOP_GRACE_SEC", 5, 1, 30, &errs)) * time.Second,
@@ -79,8 +80,15 @@ func loadSettings() (settings, error) {
 	return s, nil
 }
 
-// publisherCommand は FFmpeg A（疑似カメラ）。
-func publisherCommand(s settings) experiment.Command {
+// キーフレーム間隔（秒）の許容範囲。実カメラの 1 秒・5 秒程度を含む。
+const (
+	minKeyframeSec = 1
+	maxKeyframeSec = 10
+)
+
+// publisherCommand は FFmpeg A（疑似カメラ）。GOP = keyframeSec × FPS フレーム。
+func publisherCommand(s settings, keyframeSec int) experiment.Command {
+	gop := strconv.Itoa(keyframeSec * s.FPS)
 	draw := "drawtext=fontfile=" + fontFile +
 		":text='%{localtime} JST':fontsize=40:fontcolor=white:box=1:boxcolor=black@0.75:boxborderw=8:x=24:y=24"
 	return experiment.Command{
@@ -91,7 +99,7 @@ func publisherCommand(s settings) experiment.Command {
 			"-vf", draw,
 			"-an", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
 			"-pix_fmt", "yuv420p",
-			"-g", strconv.Itoa(s.GOP), "-keyint_min", strconv.Itoa(s.GOP), "-sc_threshold", "0", "-bf", "0",
+			"-g", gop, "-keyint_min", gop, "-sc_threshold", "0", "-bf", "0",
 			"-f", "rtsp", "-rtsp_transport", "tcp", rtspURL,
 		},
 		Env: []string{"TZ=" + timeZone},
@@ -185,8 +193,8 @@ func main() {
 	if err != nil {
 		logger.Fatalf("invalid settings: %v", err)
 	}
-	logger.Printf("settings: %dx%d %dfps gop=%d snapshot=%ds start-timeout=%s stop-grace=%s proxy-timeout=%s",
-		s.Width, s.Height, s.FPS, s.GOP, s.SnapshotInterval, s.StartTimeout, s.StopGrace, s.ProxyTimeout)
+	logger.Printf("settings: %dx%d %dfps keyframe=%ds(default) snapshot=%ds start-timeout=%s stop-grace=%s proxy-timeout=%s",
+		s.Width, s.Height, s.FPS, s.KeyframeSec, s.SnapshotInterval, s.StartTimeout, s.StopGrace, s.ProxyTimeout)
 
 	pfErr := preflight()
 	if pfErr != nil {
@@ -206,7 +214,10 @@ func main() {
 		stale = 10 * time.Second
 	}
 	mgr := experiment.NewManager(experiment.Config{
-		Publisher:           publisherCommand(s),
+		Publisher:           func(k int) experiment.Command { return publisherCommand(s, k) },
+		DefaultKeyframeSec:  s.KeyframeSec,
+		MinKeyframeSec:      minKeyframeSec,
+		MaxKeyframeSec:      maxKeyframeSec,
 		Snapshot:            snapshotCommand(s),
 		StartTimeout:        s.StartTimeout,
 		StopGrace:           s.StopGrace,

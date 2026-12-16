@@ -8,6 +8,7 @@ import (
 	"log"
 	"math/rand"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,6 +34,7 @@ type world struct {
 	crashAll   map[string]bool
 	startErr   map[string]error
 	last       map[string]*fakeProc
+	cmds       map[string]Command // 直近に起動したコマンド
 }
 
 func newWorld() *world {
@@ -40,7 +42,7 @@ func newWorld() *world {
 		alive: map[string]int{}, maxAlive: map[string]int{}, starts: map[string]int{},
 		rtspReady: true, hlsReady: true, jpegOn: true,
 		ignoreTerm: map[string]bool{}, crashNext: map[string]int{}, crashAll: map[string]bool{},
-		startErr: map[string]error{}, last: map[string]*fakeProc{},
+		startErr: map[string]error{}, last: map[string]*fakeProc{}, cmds: map[string]Command{},
 	}
 }
 
@@ -84,9 +86,10 @@ type fakeProc struct {
 	crasher bool // 起動直後に異常終了する（JPEG を書かない）
 }
 
-func (w *world) Start(name string, _ Command) (Process, error) {
+func (w *world) Start(name string, cmd Command) (Process, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.cmds[name] = cmd
 	if err := w.startErr[name]; err != nil {
 		return nil, err
 	}
@@ -182,6 +185,10 @@ func (w *world) SnapshotModTime() (time.Time, bool) {
 
 func testConfig() Config {
 	return Config{
+		Publisher:           func(k int) Command { return Command{Path: "ffmpeg", Args: []string{"keyframe", strconv.Itoa(k)}} },
+		DefaultKeyframeSec:  1,
+		MinKeyframeSec:      1,
+		MaxKeyframeSec:      10,
 		StartTimeout:        2 * time.Second,
 		StopGrace:           200 * time.Millisecond,
 		PollInterval:        5 * time.Millisecond,
@@ -264,7 +271,7 @@ func TestStartRunStop(t *testing.T) {
 	w := newWorld()
 	m, _ := startManager(t, testConfig(), w)
 
-	st, changed := m.SetEnabled(true)
+	st, changed, _ := m.SetEnabled(true, nil)
 	if !changed || !st.Enabled {
 		t.Fatalf("SetEnabled(true) = %+v, %v", st, changed)
 	}
@@ -276,7 +283,7 @@ func TestStartRunStop(t *testing.T) {
 		t.Fatalf("timings missing: %+v", st.Timings)
 	}
 
-	m.SetEnabled(false)
+	m.SetEnabled(false, nil)
 	st = waitFor(t, m, "stopped", stateIs(StateStopped))
 	if st.PublisherRunning || st.SnapshotRunning || st.HLSReady || st.SnapshotCurrent {
 		t.Fatalf("stopped status has running flags: %+v", st)
@@ -302,7 +309,7 @@ func TestSetEnabledIsIdempotent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, c := m.SetEnabled(true); c {
+			if _, c, _ := m.SetEnabled(true, nil); c {
 				mu.Lock()
 				changes++
 				mu.Unlock()
@@ -312,7 +319,7 @@ func TestSetEnabledIsIdempotent(t *testing.T) {
 	wg.Wait()
 	waitFor(t, m, "running", stateIs(StateRunning))
 	for i := 0; i < 5; i++ {
-		if _, c := m.SetEnabled(true); c {
+		if _, c, _ := m.SetEnabled(true, nil); c {
 			t.Fatalf("repeated ON reported a change")
 		}
 	}
@@ -336,9 +343,9 @@ func TestOffDuringStartingCancels(t *testing.T) {
 	w.rtspReady = false // RTSP がいつまでも準備できない
 	m, _ := startManager(t, testConfig(), w)
 
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	waitFor(t, m, "publisher started", func(st Status) bool { return st.State == StateStarting && st.PublisherRunning })
-	m.SetEnabled(false)
+	m.SetEnabled(false, nil)
 	st := waitFor(t, m, "stopped", stateIs(StateStopped))
 	if st.Error != nil {
 		t.Fatalf("cancellation must not be reported as error: %v", *st.Error)
@@ -356,7 +363,7 @@ func TestOffDuringStartingCancels(t *testing.T) {
 func TestPublisherCrashLeadsToErrorAndRetry(t *testing.T) {
 	w := newWorld()
 	m, _ := startManager(t, testConfig(), w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	waitFor(t, m, "running", stateIs(StateRunning))
 
 	// FFmpeg A を外部から強制終了（kill -9 相当）
@@ -381,7 +388,7 @@ func TestPublisherCrashLeadsToErrorAndRetry(t *testing.T) {
 	w.mu.Unlock()
 
 	// ON は明示的な再試行
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	st = waitFor(t, m, "running again", stateIs(StateRunning))
 	if st.Generation != 2 || st.Error != nil {
 		t.Fatalf("retry status: %+v", st)
@@ -392,9 +399,9 @@ func TestOffClearsError(t *testing.T) {
 	w := newWorld()
 	w.crashAll["ffmpeg-a"] = true
 	m, _ := startManager(t, testConfig(), w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	waitFor(t, m, "error", stateIs(StateError))
-	st, _ := m.SetEnabled(false)
+	st, _, _ := m.SetEnabled(false, nil)
 	if st.State != StateStopped || st.Error != nil {
 		t.Fatalf("OFF should clear error: %+v", st)
 	}
@@ -404,7 +411,7 @@ func TestSnapshotRetryIsBounded(t *testing.T) {
 	w := newWorld()
 	w.crashAll["ffmpeg-b"] = true
 	m, _ := startManager(t, testConfig(), w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	st := waitFor(t, m, "error", stateIs(StateError))
 	if !strings.Contains(*st.Error, "ffmpeg-b") || !strings.Contains(*st.Error, "3/3") {
 		t.Fatalf("unexpected error: %s", *st.Error)
@@ -423,7 +430,7 @@ func TestSnapshotRetrySucceeds(t *testing.T) {
 	w := newWorld()
 	w.crashNext["ffmpeg-b"] = 1
 	m, _ := startManager(t, testConfig(), w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	st := waitFor(t, m, "running", stateIs(StateRunning))
 	if st.Timings.SnapshotAttempts != 2 {
 		t.Fatalf("attempts = %d, want 2", st.Timings.SnapshotAttempts)
@@ -436,7 +443,7 @@ func TestStartTimeoutWhenHLSNeverReady(t *testing.T) {
 	cfg := testConfig()
 	cfg.StartTimeout = 200 * time.Millisecond
 	m, _ := startManager(t, cfg, w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	st := waitFor(t, m, "error", stateIs(StateError))
 	if !strings.Contains(*st.Error, "timed out") || !strings.Contains(*st.Error, "LL-HLS") {
 		t.Fatalf("unexpected error: %s", *st.Error)
@@ -455,7 +462,7 @@ func TestOldJPEGIsNotUsedForReadiness(t *testing.T) {
 	if st.SnapshotUpdatedAt == nil || st.SnapshotCurrent {
 		t.Fatalf("old JPEG should be reported but not as current: %+v", st)
 	}
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	st = waitFor(t, m, "error", stateIs(StateError))
 	if !strings.Contains(*st.Error, "first JPEG") {
 		t.Fatalf("unexpected error: %s", *st.Error)
@@ -468,9 +475,9 @@ func TestStopEscalatesToKill(t *testing.T) {
 	cfg := testConfig()
 	cfg.StopGrace = 50 * time.Millisecond
 	m, _ := startManager(t, cfg, w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	waitFor(t, m, "running", stateIs(StateRunning))
-	m.SetEnabled(false)
+	m.SetEnabled(false, nil)
 	waitFor(t, m, "stopped", stateIs(StateStopped))
 	ev := w.Events()
 	if indexOf(ev, "kill ffmpeg-a") < 0 || indexOf(ev, "kill ffmpeg-a") < indexOf(ev, "term ffmpeg-a") {
@@ -486,7 +493,7 @@ func TestStaleSnapshotWhileRunningIsError(t *testing.T) {
 	cfg := testConfig()
 	cfg.SnapshotStaleAfter = 100 * time.Millisecond
 	m, _ := startManager(t, cfg, w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	waitFor(t, m, "running", stateIs(StateRunning))
 	w.set(func(w *world) { w.jpegOn = false })
 	st := waitFor(t, m, "error", stateIs(StateError))
@@ -500,7 +507,7 @@ func TestHLSFailureWhileRunningIsError(t *testing.T) {
 	cfg := testConfig()
 	cfg.HLSFailAfter = 100 * time.Millisecond
 	m, _ := startManager(t, cfg, w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	waitFor(t, m, "running", stateIs(StateRunning))
 	w.set(func(w *world) { w.hlsReady = false })
 	st := waitFor(t, m, "error", stateIs(StateError))
@@ -514,7 +521,7 @@ func TestPreflightFailureRefusesStart(t *testing.T) {
 	cfg := testConfig()
 	cfg.Preflight = errors.New("missing drawtext")
 	m, _ := startManager(t, cfg, w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	st := waitFor(t, m, "error", stateIs(StateError))
 	if !strings.Contains(*st.Error, "missing drawtext") {
 		t.Fatalf("unexpected error: %s", *st.Error)
@@ -528,7 +535,7 @@ func TestStartErrorIsReported(t *testing.T) {
 	w := newWorld()
 	w.startErr["ffmpeg-a"] = errors.New("exec: not found")
 	m, _ := startManager(t, testConfig(), w)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	st := waitFor(t, m, "error", stateIs(StateError))
 	if !strings.Contains(*st.Error, "not found") {
 		t.Fatalf("unexpected error: %s", *st.Error)
@@ -546,20 +553,20 @@ func TestConcurrentTogglesConverge(t *testing.T) {
 			defer wg.Done()
 			r := rand.New(rand.NewSource(seed))
 			for i := 0; i < 50; i++ {
-				m.SetEnabled(r.Intn(2) == 0)
+				m.SetEnabled(r.Intn(2) == 0, nil)
 				time.Sleep(time.Duration(r.Intn(3)) * time.Millisecond)
 			}
 		}(int64(g))
 	}
 	wg.Wait()
 
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	st := waitFor(t, m, "running", stateIs(StateRunning))
 	if w.Alive("ffmpeg-a") != 1 || w.Alive("ffmpeg-b") != 1 {
 		t.Fatalf("running with wrong process count: a=%d b=%d", w.Alive("ffmpeg-a"), w.Alive("ffmpeg-b"))
 	}
 	gen := st.Generation
-	m.SetEnabled(false)
+	m.SetEnabled(false, nil)
 	waitFor(t, m, "stopped", stateIs(StateStopped))
 	if w.Alive("ffmpeg-a") != 0 || w.Alive("ffmpeg-b") != 0 {
 		t.Fatalf("processes left after OFF")
@@ -574,7 +581,7 @@ func TestShutdownReapsRunningSession(t *testing.T) {
 	m := NewManager(testConfig(), w, w)
 	ctx, cancel := context.WithCancel(context.Background())
 	go m.Run(ctx)
-	m.SetEnabled(true)
+	m.SetEnabled(true, nil)
 	waitFor(t, m, "running", stateIs(StateRunning))
 	cancel()
 	select {
@@ -587,5 +594,78 @@ func TestShutdownReapsRunningSession(t *testing.T) {
 	}
 	if st := m.Status(); st.State != StateStopped {
 		t.Fatalf("state after shutdown = %s", st.State)
+	}
+}
+
+func (w *world) PublisherArgs() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return strings.Join(w.cmds["ffmpeg-a"].Args, " ")
+}
+
+func intp(v int) *int { return &v }
+
+func TestKeyframeIntervalPerSession(t *testing.T) {
+	w := newWorld()
+	m, _ := startManager(t, testConfig(), w)
+
+	st := m.Status()
+	if st.KeyframeIntervalSec != 1 || st.KeyframeRange != [2]int{1, 10} || st.SessionKeyframeSec != nil {
+		t.Fatalf("initial keyframe status = %d %v %v", st.KeyframeIntervalSec, st.KeyframeRange, st.SessionKeyframeSec)
+	}
+	// 既定値で開始
+	m.SetEnabled(true, nil)
+	st = waitFor(t, m, "running", stateIs(StateRunning))
+	if got := w.PublisherArgs(); got != "keyframe 1" {
+		t.Fatalf("publisher args = %q", got)
+	}
+	if st.SessionKeyframeSec == nil || *st.SessionKeyframeSec != 1 {
+		t.Fatalf("session keyframe = %v", st.SessionKeyframeSec)
+	}
+	m.SetEnabled(false, nil)
+	waitFor(t, m, "stopped", stateIs(StateStopped))
+
+	// 5 秒を指定して開始
+	if _, changed, err := m.SetEnabled(true, intp(5)); err != nil || !changed {
+		t.Fatalf("SetEnabled(true, 5) = %v, %v", changed, err)
+	}
+	st = waitFor(t, m, "running", stateIs(StateRunning))
+	if got := w.PublisherArgs(); got != "keyframe 5" {
+		t.Fatalf("publisher args = %q", got)
+	}
+	if st.KeyframeIntervalSec != 5 || *st.SessionKeyframeSec != 5 || st.Generation != 2 {
+		t.Fatalf("status = %+v", st)
+	}
+	// 同じ値の再指定は冪等
+	if _, changed, err := m.SetEnabled(true, intp(5)); err != nil || changed {
+		t.Fatalf("repeated SetEnabled(true, 5) = %v, %v", changed, err)
+	}
+	// 目標 ON のまま別の値は拒否し、実行中のセッションに影響しない
+	if _, changed, err := m.SetEnabled(true, intp(1)); !errors.Is(err, ErrKeyframeConflict) || changed {
+		t.Fatalf("SetEnabled(true, 1) while running = %v, %v", changed, err)
+	}
+	// 範囲外は拒否
+	for _, k := range []int{0, 11, -1} {
+		if _, _, err := m.SetEnabled(false, intp(k)); !errors.Is(err, ErrKeyframeOutOfRange) {
+			t.Fatalf("SetEnabled(false, %d) err = %v", k, err)
+		}
+	}
+	st = m.Status()
+	if st.State != StateRunning || !st.Enabled || st.KeyframeIntervalSec != 5 || st.Generation != 2 {
+		t.Fatalf("rejected requests changed state: %+v", st)
+	}
+	// OFF と同時に次回の値を指定できる
+	if _, _, err := m.SetEnabled(false, intp(3)); err != nil {
+		t.Fatal(err)
+	}
+	st = waitFor(t, m, "stopped", stateIs(StateStopped))
+	if st.KeyframeIntervalSec != 3 || *st.SessionKeyframeSec != 5 {
+		t.Fatalf("after OFF: next=%d session=%d", st.KeyframeIntervalSec, *st.SessionKeyframeSec)
+	}
+	w.mu.Lock()
+	starts := w.starts["ffmpeg-a"]
+	w.mu.Unlock()
+	if starts != 2 {
+		t.Fatalf("ffmpeg-a starts = %d, want 2", starts)
 	}
 }

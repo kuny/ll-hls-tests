@@ -80,5 +80,11 @@ type Status struct {
 	StateChangedAt   time.Time  `json:"stateChangedAt"`
 	SessionStartedAt *time.Time `json:"sessionStartedAt"`
 	Timings          Timings    `json:"timings"`
-	ServerTime       time.Time  `json:"serverTime"`
+	// KeyframeIntervalSec は次回（目標 ON 中は現在）のセッションのキーフレーム間隔（秒）。
+	KeyframeIntervalSec int `json:"keyframeIntervalSec"`
+	// KeyframeRange は指定可能な範囲 [min, max]（秒）。
+	KeyframeRange [2]int `json:"keyframeIntervalRangeSec"`
+	// SessionKeyframeSec は直近に開始したセッションが実際に使った間隔（未開始なら null）。
+	SessionKeyframeSec *int      `json:"sessionKeyframeIntervalSec"`
+	ServerTime         time.Time `json:"serverTime"`
 }

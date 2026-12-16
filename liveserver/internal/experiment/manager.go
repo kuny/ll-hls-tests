@@ -12,8 +12,14 @@ import (
 
 // Config は Manager の設定。ゼロ値の時間は既定値で補う。
 type Config struct {
-	Publisher Command // FFmpeg A
+	// Publisher はキーフレーム間隔（秒）から FFmpeg A のコマンドを作る。
+	Publisher func(keyframeSec int) Command
 	Snapshot  Command // FFmpeg B
+
+	// キーフレーム間隔（秒）の既定値と許容範囲。開始要求ごとに範囲内で変更できる。
+	DefaultKeyframeSec int
+	MinKeyframeSec     int
+	MaxKeyframeSec     int
 
 	StartTimeout        time.Duration // ON から Running までの上限
 	StopGrace           time.Duration // SIGTERM 後に SIGKILL へ移るまでの猶予
@@ -45,6 +51,15 @@ func (c *Config) setDefaults() {
 	def(&c.SnapshotStaleAfter, 10*time.Second)
 	def(&c.HLSFailAfter, 10*time.Second)
 	def(&c.ProbeTimeout, 5*time.Second)
+	if c.MinKeyframeSec <= 0 {
+		c.MinKeyframeSec = 1
+	}
+	if c.MaxKeyframeSec < c.MinKeyframeSec {
+		c.MaxKeyframeSec = c.MinKeyframeSec
+	}
+	if c.DefaultKeyframeSec < c.MinKeyframeSec || c.DefaultKeyframeSec > c.MaxKeyframeSec {
+		c.DefaultKeyframeSec = c.MinKeyframeSec
+	}
 	if c.SnapshotMaxAttempts <= 0 {
 		c.SnapshotMaxAttempts = 3
 	}
@@ -68,12 +83,13 @@ type Manager struct {
 	probes Probes
 	now    func() time.Time
 
-	mu      sync.Mutex
-	desired bool
-	st      Status // Enabled/SnapshotUpdatedAt/SnapshotCurrent/ServerTime は Status() で算出
-	wake    chan struct{}
-	started bool
-	done    chan struct{}
+	mu       sync.Mutex
+	desired  bool
+	keyframe int    // 次回（目標 ON 中は現在）のセッションのキーフレーム間隔（秒）
+	st       Status // Enabled/SnapshotUpdatedAt/SnapshotCurrent/ServerTime は Status() で算出
+	wake     chan struct{}
+	started  bool
+	done     chan struct{}
 }
 
 // NewManager は Manager を作る。Run を呼ぶまで状態は変化しない。
@@ -87,6 +103,7 @@ func NewManager(cfg Config, runner Runner, probes Probes) *Manager {
 		wake:   make(chan struct{}, 1),
 		done:   make(chan struct{}),
 	}
+	m.keyframe = cfg.DefaultKeyframeSec
 	m.st.State = StateStopped
 	m.st.StateChangedAt = m.now()
 	return m
@@ -100,6 +117,8 @@ func (m *Manager) Status() Status {
 	m.mu.Lock()
 	s := m.st
 	s.Enabled = m.desired
+	s.KeyframeIntervalSec = m.keyframe
+	s.KeyframeRange = [2]int{m.cfg.MinKeyframeSec, m.cfg.MaxKeyframeSec}
 	m.mu.Unlock()
 
 	loc := m.cfg.Location
@@ -118,10 +137,32 @@ func (m *Manager) Status() Status {
 	return s
 }
 
+// ErrKeyframeOutOfRange は範囲外のキーフレーム間隔。
+var ErrKeyframeOutOfRange = errors.New("keyframe interval out of range")
+
+// ErrKeyframeConflict は目標 ON のまま別のキーフレーム間隔を要求したとき。
+// 実行中のセッションは変更せず、OFF にしてから指定し直す。
+var ErrKeyframeConflict = errors.New("experiment is enabled with a different keyframe interval; turn it OFF first")
+
 // SetEnabled は目標状態を設定する。同じ目標を何度指定しても副作用は 1 回だけ（冪等）。
-// changed は目標状態が実際に変わったかどうか。
-func (m *Manager) SetEnabled(enabled bool) (st Status, changed bool) {
+// keyframeSec が非 nil なら次回セッションのキーフレーム間隔（秒）も設定する。
+// 目標 ON の間は間隔を変更できない（同じ値の指定は冪等に受け付ける）。
+// changed は目標状態または設定が実際に変わったかどうか。
+func (m *Manager) SetEnabled(enabled bool, keyframeSec *int) (st Status, changed bool, err error) {
 	m.mu.Lock()
+	if keyframeSec != nil && *keyframeSec != m.keyframe {
+		k := *keyframeSec
+		if k < m.cfg.MinKeyframeSec || k > m.cfg.MaxKeyframeSec {
+			m.mu.Unlock()
+			return m.Status(), false, fmt.Errorf("%w: %d (allowed %d-%d)", ErrKeyframeOutOfRange, k, m.cfg.MinKeyframeSec, m.cfg.MaxKeyframeSec)
+		}
+		if m.desired && enabled {
+			m.mu.Unlock()
+			return m.Status(), false, ErrKeyframeConflict
+		}
+		m.keyframe = k
+		changed = true
+	}
 	if m.desired != enabled {
 		m.desired = enabled
 		changed = true
@@ -137,7 +178,7 @@ func (m *Manager) SetEnabled(enabled bool) (st Status, changed bool) {
 	if changed {
 		m.poke()
 	}
-	return m.Status(), changed
+	return m.Status(), changed, nil
 }
 
 func (m *Manager) poke() {
@@ -233,13 +274,16 @@ func (m *Manager) startSession(parent context.Context) *session {
 	m.st.HLSReady = false
 	m.st.Timings = Timings{}
 	m.st.SessionStartedAt = &t0
+	keyframe := m.keyframe
+	m.st.SessionKeyframeSec = &keyframe
 	m.setStateLocked(StateStarting)
 	m.mu.Unlock()
+	m.cfg.Logger.Printf("experiment: gen=%d keyframe interval %ds", gen, keyframe)
 
 	s := &session{gen: gen, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
-		m.runSession(ctx, gen, t0)
+		m.runSession(ctx, gen, t0, keyframe)
 	}()
 	return s
 }
@@ -259,9 +303,9 @@ func (m *Manager) stopSession(s *session) {
 	})
 }
 
-func (m *Manager) runSession(ctx context.Context, gen uint64, t0 time.Time) {
+func (m *Manager) runSession(ctx context.Context, gen uint64, t0 time.Time, keyframe int) {
 	var pub, snap Process
-	err := m.startup(ctx, gen, t0, &pub, &snap)
+	err := m.startup(ctx, gen, t0, keyframe, &pub, &snap)
 	if err == nil {
 		err = m.monitor(ctx, gen, pub, snap)
 	}
@@ -298,7 +342,7 @@ func exitError(name string, p Process) error {
 	return errors.New(msg)
 }
 
-func (m *Manager) startup(ctx context.Context, gen uint64, t0 time.Time, pubOut, snapOut *Process) error {
+func (m *Manager) startup(ctx context.Context, gen uint64, t0 time.Time, keyframe int, pubOut, snapOut *Process) error {
 	if m.cfg.Preflight != nil {
 		return fmt.Errorf("preflight check failed: %w", m.cfg.Preflight)
 	}
@@ -315,7 +359,7 @@ func (m *Manager) startup(ctx context.Context, gen uint64, t0 time.Time, pubOut,
 		return errors.New(e)
 	}
 
-	pub, err := m.runner.Start("ffmpeg-a", m.cfg.Publisher)
+	pub, err := m.runner.Start("ffmpeg-a", m.cfg.Publisher(keyframe))
 	if err != nil {
 		return fmt.Errorf("start ffmpeg-a: %w", err)
 	}

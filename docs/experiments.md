@@ -13,7 +13,8 @@
 | internal/experiment | fake process runner による状態機械: 起動→Running→停止、停止順 B→A、ON の冪等性（20 並列）、Starting 中の OFF でキャンセル、A 異常終了→Error・回収・自動再起動なし・ON で再試行、OFF でエラー解除、B 再試行上限 3 回、B 再試行成功、HLS 未準備でタイムアウト、前回 JPEG を準備完了に使わない、SIGTERM 無視→SIGKILL、Running 中の JPEG 停滞・HLS 失敗で Error、preflight 失敗で起動拒否、ランダムな並列トグル後の収束と二重起動なし、シャットダウン時の回収。RTSP DESCRIBE（200/404/接続不可の区別）、HLS PART 判定 |
 | internal/proxy | `/hls` 除去・クエリ・Range・HEAD の転送、Cookie/Accept-Encoding を送らない、CORS/Set-Cookie を返さない、no-store、未準備時 503（上流に到達しない）、不正パス・メソッド拒否、Location 変換（外部ホストは削除）、ブロッキング要求を打ち切らない、上限超過で 504、クライアント中断の上流伝播、非バッファリング |
 | internal/api | PUT の 202/200（冪等）、不正 JSON・未知フィールド・欠落・後続データ・Content-Type・巨大本文の拒否、クロスオリジン PUT 403・OPTIONS 405、ルーティング 404/405、JPEG（待機用/実画像/不完全 JPEG は 503）、状態 JSON の形 |
-| cmd/liveserver | 環境変数の範囲検証、FFmpeg 引数（B の入力が `rtsp://mediamtx:8554/test`、TCP、`-y`/`-atomic_writing`/`-update`） |
+| internal/experiment（キーフレーム） | 既定値で開始、5 秒指定で `Publisher(5)`、同値の再指定は冪等、目標 ON 中の別値は `ErrKeyframeConflict` で状態不変、範囲外拒否、OFF と同時に次回値を設定 |
+| cmd/liveserver | 環境変数の範囲検証、キーフレーム秒→`-g`/`-keyint_min`（1s=30, 5s=150, 10s=300 @30fps）、FFmpeg 引数（B の入力が `rtsp://mediamtx:8554/test`、TCP、`-y`/`-atomic_writing`/`-update`） |
 
 ## 2. 受け入れテスト
 
@@ -64,12 +65,35 @@
 
 Mac の LAN IP（`http://192.168.1.x:8080/`）で、画面表示、同一オリジンの ON/OFF（202）、クロスオリジン PUT 拒否（403）、ブラウザでの LL-HLS 再生（初回フレーム 0.69 秒、HLS 要求はすべて同じ IP の `/hls/`）を確認。**他の物理端末（スマートフォン等）からの確認は未実施**。
 
-## 4. 未確認事項・次の実験候補
+## 4. キーフレーム間隔の比較（1280×720 30fps、segment 1s / part 200ms 設定のまま）
+
+画面右上で間隔を選び ON（`PUT {"enabled":true,"keyframeIntervalSec":N}`）。`make smoke`（**102 passed, 0 failed**）に 5 秒での開始・409・プレイリスト確認を追加。
+
+| 項目 | 1 秒 (GOP 30) | 5 秒 (GOP 150) | 10 秒 (GOP 300) |
+|---|---|---|---|
+| FFmpeg A の引数 | `-g 30 -keyint_min 30` | `-g 150 -keyint_min 150` | `-g 300 -keyint_min 300` |
+| ON → RTSP | 0.20 秒 | 0.20 秒 | 0.21 秒 |
+| ON → LL-HLS 準備完了 | 0.56 秒 | 4.6 秒 | 9.6 秒 |
+| ON → 初回 JPEG（= Running） | 2.2 秒 | 6.2 秒 | 11.0 秒 |
+| `#EXT-X-TARGETDURATION` / EXTINF | 1 / 1.0 | 5 / 5.0 | （未確認） |
+| `CAN-SKIP-UNTIL` | 6 | 30 | — |
+| PART-TARGET | 0.2 | 0.2 | — |
+| 再生 → 初回フレーム | 0.68〜1.95 秒（10/10 成功） | 0.68〜4.7 秒（成功時） | 未試験 |
+| 再生開始の失敗 | 0/10 | **4/12**（VHS code 3） | 未試験 |
+| 目視の遅延（再生成功後） | 0〜1 秒 | 約 1 秒（映像 13:44:32 / clock 13:44:33.0） | 未試験 |
+
+観察:
+
+- MediaMTX のセグメントはキーフレーム単位なので、`hlsSegmentDuration: 1s` でも 5 秒 GOP ではセグメント 5 秒。パートは 200ms のままなので、再生できれば遅延は 1 秒 GOP と同程度だった。
+- FFmpeg B は RTSP 接続後の最初のキーフレームまで JPEG を出せないため、初回 JPEG・Running が GOP 長だけ遅れる（起動タイムアウト 30 秒内）。LL-HLS 準備完了も最初のセグメント完成（GOP 長）を待つ。
+- **5 秒 GOP での VHS 再生開始失敗**: Video.js のデバッグログでは `SegmentLoader[main] > error occurred: No sync info found while using media sequence sync` が繰り返され、`PlaybackWatcher > main loader stalled download exclusion` で唯一のプレイリストが除外され `MEDIA_ERR_DECODE (code 3) No available working or supported playlists` になる。プロキシ経由の要求はすべて 200（プレイリスト・パートの取得失敗ではない）。画面は設計どおり JPEG にフォールバックし、再度「再生」で開始できる場合が多い。実カメラ（5 秒 GOP）で VHS を使う場合の検討事項。原因の切り分け（VHS のオプション、hls.js やネイティブ再生との比較、MediaMTX の設定）は未実施。
+
+## 5. 未確認事項・次の実験候補
 
 - Safari / iOS（ネイティブ HLS、HTTPS 必須の可能性）— 別の TLS 実験として扱う。
 - 複数ブラウザタブからの同時トグル（API 並列試験のみ実施）。
 - サブ秒精度の遅延測定（ミリ秒焼き込み・時計同期）。
-- GOP・segment・part の変更による遅延・安定性の比較、`hlsAlwaysRemux: false`（オンデマンド remux）との比較。
+- 5 秒 GOP での VHS 再生開始失敗の原因切り分け、10 秒 GOP でのブラウザ再生。segment・part の変更による遅延・安定性の比較、`hlsAlwaysRemux: false`（オンデマンド remux）との比較。
 - HLS 直接アクセス（`docker run --network ll-hls-lab_media curlimages/curl ... http://mediamtx:8888/...`）とプロキシ経由の取得時間の系統的比較。
 - 長時間連続稼働、通信断（ネットワーク遅延・切断の注入）。
 - Raspberry Pi 5（Linux arm64）での動作。

@@ -1,0 +1,71 @@
+# 試験記録・観察値
+
+実施日: 2026-12-16 / 環境: macOS (Apple Silicon, arm64) + Docker Desktop 29.10.1 / Chromium 系ブラウザ（Claude デスクトップアプリ内蔵ブラウザ）
+
+「起動テスト」（プロセス・API の動作）と「実データでの配信確認」（実際の RTSP/HLS/JPEG）を区別して記す。
+
+## 1. 単体テスト（`make test` = `go vet` + `go test -race -count=1 ./...`）
+
+すべて PASS（Go 1.27.4 コンテナ内、およびローカル Go 1.27.4）。
+
+| パッケージ | 主な内容 |
+|---|---|
+| internal/experiment | fake process runner による状態機械: 起動→Running→停止、停止順 B→A、ON の冪等性（20 並列）、Starting 中の OFF でキャンセル、A 異常終了→Error・回収・自動再起動なし・ON で再試行、OFF でエラー解除、B 再試行上限 3 回、B 再試行成功、HLS 未準備でタイムアウト、前回 JPEG を準備完了に使わない、SIGTERM 無視→SIGKILL、Running 中の JPEG 停滞・HLS 失敗で Error、preflight 失敗で起動拒否、ランダムな並列トグル後の収束と二重起動なし、シャットダウン時の回収。RTSP DESCRIBE（200/404/接続不可の区別）、HLS PART 判定 |
+| internal/proxy | `/hls` 除去・クエリ・Range・HEAD の転送、Cookie/Accept-Encoding を送らない、CORS/Set-Cookie を返さない、no-store、未準備時 503（上流に到達しない）、不正パス・メソッド拒否、Location 変換（外部ホストは削除）、ブロッキング要求を打ち切らない、上限超過で 504、クライアント中断の上流伝播、非バッファリング |
+| internal/api | PUT の 202/200（冪等）、不正 JSON・未知フィールド・欠落・後続データ・Content-Type・巨大本文の拒否、クロスオリジン PUT 403・OPTIONS 405、ルーティング 404/405、JPEG（待機用/実画像/不完全 JPEG は 503）、状態 JSON の形 |
+| cmd/liveserver | 環境変数の範囲検証、FFmpeg 引数（B の入力が `rtsp://mediamtx:8554/test`、TCP、`-y`/`-atomic_writing`/`-update`） |
+
+## 2. 受け入れテスト
+
+`make smoke`（scripts/smoke-test.sh）: **87 passed, 0 failed**（ON/OFF 2 サイクル + 並列連打）。ブラウザ・障害注入は手動で実施。
+
+| ID | 結果 | 方法・観察 |
+|---|---|---|
+| T01 | ✅ | smoke: stopped・FFmpeg 0 プロセス・live.jpg 完全・HLS 503。初回は待機用 JPEG（`X-Snapshot-Source: placeholder`）、ボリュームに前回 JPEG があればそれ（"停止中・最新ではありません" 表示） |
+| T02 | ✅ | smoke + ブラウザ: ON で A（publish）・B（同一 RTSP read）起動、約 2.2 秒で Running |
+| T03 | ✅ | smoke: snapshotUpdatedAt が約 1 秒ごとに進む。ブラウザ: ON・未再生の間 `/hls/` へのリクエスト 0 件 |
+| T04 | ✅ | ブラウザ: 再生で静止画→Video.js（VHS が PART 0.2s を認識）。初回フレームまで 0.47〜2.0 秒 |
+| T05 | ✅ | ブラウザの Network: すべて `127.0.0.1:8080/hls/test/...`。`_HLS_msn`/`_HLS_part`/`_HLS_skip=YES` のブロッキングリロード、init、`*_partN.mp4` を取得。内部ホスト名への要求なし。smoke でもプレイリストに `mediamtx` を含まないことを確認 |
+| T06 | ✅ | ブラウザ: 「静止画に戻る」後、Video.js プレイヤー 0・video 要素 0、以降のリクエストは live.jpg と API のみ。A/B 稼働継続 |
+| T07 | ✅ | smoke + ブラウザ（再生中に OFF）: プレイヤー破棄→静止画、A/B 終了、HLS 503、MediaMTX 直接 HLS も 404（publish 終了） |
+| T08 | ✅ | smoke で ON→OFF を 2 サイクル（他の手動試験を含め generation 9 まで）。重複・ゾンビなし |
+| T09 | ✅（API） | smoke: 30 並列のランダム ON/OFF 後に ON → Running（FFmpeg ちょうど 2）、OFF → Stopped（0）。**複数ブラウザタブからの同時操作は未実施**（サーバー側は同じ API のため API 並列試験で代替） |
+| T10 | ✅ | `kill -9` で FFmpeg B → 即 Error「ffmpeg-b exited unexpectedly: signal: killed」、A も回収（0 プロセス）、ON で generation+1 で Running。FFmpeg A も同様 |
+| T11 | ✅ | Running 中に `docker compose stop mediamtx` → 1 秒未満で Error（B/A 終了を検出）。MediaMTX 停止中に ON → 約 1 秒で Error（A が接続できず終了）。`start` 後の ON で復帰 |
+| T12 | ✅ | smoke: Running 中に live.jpg を 40 回連続取得し SOI/EOI 検査で破損 0、FFmpeg でデコード可。サーバー側も不完全 JPEG は 503 にする |
+| T13 | ✅ | 単体テスト（クエリ・Range・中断伝播・上限）+ 実データ: ブロッキングリロード 0.3〜0.9 秒で 200、far-future msn は MediaMTX が 400 |
+| T14 | ✅ | Running 中に `docker compose stop liveserver` → ログで B→A 停止・回収、「all child processes reaped」、Exit 0、所要約 0.35 秒。`make down` も正常 |
+| T15 | ✅ | smoke: 不正 JSON/未知フィールド/欠落 400、Content-Type 415、クロスオリジン 403、POST 405、未登録パス 404、別ストリーム・`%2F` 404、`/hls/http://…` は ServeMux の正規化リダイレクト（307、プロキシされない）。状態・generation・プロセス不変 |
+
+### 実装中に見つかった問題
+
+- **FFmpeg B が既存の live.jpg で終了**: 2 回目以降のセッションで `File '/data/live.jpg' already exists. Exiting.`（`-nostdin` のため上書き確認できず）。`-y` を追加して解消。このとき B の再試行（3 回）→ Error 表示が設計どおり動作したことも確認できた。
+- **MediaMTX v1.22.1 の cookieCheck リダイレクト**: `index.m3u8` が `302 Location: /test/index.m3u8?cookieCheck=1` と `Set-Cookie`（Secure; SameSite=None; Partitioned）を返す。プロキシで Location を `/hls/...` に変換し、Cookie は双方向で遮断。MediaMTX は `?session=<uuid>` をプレイリスト内 URI に付けて動作する。
+
+## 3. 観察値（初期設定: 1280×720 30fps GOP30、segment 1s / part 200ms / 7 segments）
+
+単一の測定（統計ではない）。値は環境・負荷で変わる。
+
+| 項目 | 実測 |
+|---|---|
+| ON → RTSP 接続可能（DESCRIBE 200） | 約 0.20 秒 |
+| ON → LL-HLS 準備完了（PART あり） | 約 0.56 秒 |
+| ON → 初回 JPEG（B 起動は 0.2 秒時点） | 約 2.2 秒 |
+| ON → Running | 約 2.2 秒（初回 JPEG が律速） |
+| 再生クリック → 初回フレーム | 0.47 秒（Running 後しばらく経過時）、2.0 秒（Running 直後） |
+| 目視の遅延（焼き込み時刻 vs Browser clock） | 0〜1 秒程度（秒表示のため精度は ±1 秒） |
+| JPEG の焼き込み時刻 vs ファイル mtime | 約 1 秒遅れ（例: 映像 11:49:08、mtime 11:49:09） |
+| OFF → Stopped | 約 0.3 秒（B 約 0.25 秒、A 約 0.05 秒で SIGTERM 終了） |
+| ビットレート | 約 8 Mbps（testsrc2 + ultrafast。part 約 186KB、segment 約 960KB） |
+| CPU / メモリ（Running、docker stats） | liveserver 合計 約 53%（FFmpeg A 41%、B 11%、Go 0.6%）/ 171MiB、mediamtx 約 3.6% / 102MiB |
+| CPU / メモリ（Stopped） | liveserver 0.1% / 12MiB、mediamtx 0.2% / 72MiB |
+
+## 4. 未確認事項・次の実験候補
+
+- Safari / iOS（ネイティブ HLS、HTTPS 必須の可能性）— 別の TLS 実験として扱う。
+- 複数ブラウザタブからの同時トグル（API 並列試験のみ実施）。
+- サブ秒精度の遅延測定（ミリ秒焼き込み・時計同期）。
+- GOP・segment・part の変更による遅延・安定性の比較、`hlsAlwaysRemux: false`（オンデマンド remux）との比較。
+- HLS 直接アクセス（`docker run --network ll-hls-lab_media curlimages/curl ... http://mediamtx:8888/...`）とプロキシ経由の取得時間の系統的比較。
+- 長時間連続稼働、通信断（ネットワーク遅延・切断の注入）。
+- Raspberry Pi 5（Linux arm64）での動作。

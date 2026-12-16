@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LL-HLS Laboratory</title>
+  <link rel="stylesheet" href="/static/vendor/video.js/video-js.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="lab">
+    <header class="bar">
+      <h1>LL-HLS Laboratory</h1>
+      <label class="toggle" title="配信元（FFmpeg A/B）の開始・停止">
+        <span>実験</span>
+        <span class="toggle-off">OFF</span>
+        <input id="toggle" type="checkbox" role="switch" aria-label="実験の開始・停止" disabled>
+        <span class="slider" aria-hidden="true"></span>
+        <span class="toggle-on">ON</span>
+      </label>
+    </header>
+
+    <div class="status-line">
+      状態: <strong id="state" class="state state-unknown">—</strong>
+      <span id="generation" class="muted"></span>
+      <span id="procs" class="muted"></span>
+    </div>
+
+    <section class="stage" aria-live="polite">
+      <img id="still" alt="live.jpg（静止画）" src="/live.jpg">
+      <div id="videoHost" class="video-host"></div>
+      <div id="badge" class="badge" hidden></div>
+    </section>
+
+    <div id="message" class="message" hidden></div>
+
+    <dl class="info">
+      <dt>表示モード</dt><dd id="mode">JPEG</dd>
+      <dt>最終取得</dt><dd><span id="snapTime">---</span> <span id="snapNote" class="muted"></span></dd>
+      <dt>Browser clock</dt><dd><span id="clock" class="clock">--:--:--.- JST</span></dd>
+      <dt>起動計測</dt><dd id="timings" class="muted">---</dd>
+      <dt>再生計測</dt><dd id="playStats" class="muted">---</dd>
+    </dl>
+
+    <div class="controls">
+      <button id="play" type="button" disabled>▶ 再生</button>
+      <button id="back" type="button" disabled>静止画に戻る</button>
+    </div>
+
+    <p class="note muted">
+      静止画は配信中のみ 1 秒ごとに更新します。焼き込み時刻（映像内）と Browser clock の差は目視による遅延の目安で、秒単位の表示のためサブ秒精度はありません。
+    </p>
+  </main>
+
+  <script src="/static/vendor/video.js/video.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "ll-hls-lab-web-vendor",
+  "private": true,
+  "description": "Pinned browser dependencies copied into the LiveServer image at build time.",
+  "dependencies": {
+    "video.js": "8.24.2"
+  }
+}

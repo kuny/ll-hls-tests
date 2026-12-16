@@ -1,0 +1,60 @@
+name: ll-hls-lab
+
+services:
+  mediamtx:
+    # v1.22.1 (linux/arm64 を含むマルチアーキテクチャ) をダイジェストで固定
+    image: bluenviron/mediamtx:1.22.1@sha256:6f34ff2cb70de9822abf090b51e9a99cebf90f763b764e2364931df9cc27219a
+    volumes:
+      - ./mediamtx/mediamtx.yml:/mediamtx.yml:ro
+    networks:
+      - media
+    # RTSP(8554) / HLS(8888) はホストへ公開しない
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  liveserver:
+    build:
+      context: ./liveserver
+    image: ll-hls-lab/liveserver:dev
+    init: true
+    depends_on:
+      # 起動順のみ。配信可能かどうかは LiveServer が RTSP/HLS を実際に確認して判断する。
+      - mediamtx
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      TZ: Asia/Tokyo
+      VIDEO_WIDTH: ${VIDEO_WIDTH:-1280}
+      VIDEO_HEIGHT: ${VIDEO_HEIGHT:-720}
+      VIDEO_FPS: ${VIDEO_FPS:-30}
+      VIDEO_GOP: ${VIDEO_GOP:-30}
+      SNAPSHOT_INTERVAL_SEC: ${SNAPSHOT_INTERVAL_SEC:-1}
+      START_TIMEOUT_SEC: ${START_TIMEOUT_SEC:-30}
+      STOP_GRACE_SEC: ${STOP_GRACE_SEC:-5}
+      HLS_PROXY_TIMEOUT_SEC: ${HLS_PROXY_TIMEOUT_SEC:-20}
+    volumes:
+      - snapshots:/data
+    tmpfs:
+      - /tmp
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # FFmpeg B → A の順に最大 STOP_GRACE_SEC ずつ待つため余裕を持たせる
+    stop_grace_period: 20s
+    networks:
+      - default
+      - media
+
+networks:
+  # mediamtx と liveserver 間専用。外部への経路を持たない。
+  media:
+    internal: true
+
+volumes:
+  # 最後の live.jpg をコンテナ再作成後も保持する
+  snapshots:

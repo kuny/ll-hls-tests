@@ -1,0 +1,40 @@
+# MediaMTX v1.22.1 用の最小設定（LL-HLS 実験環境）
+# 既定値は公式イメージ同梱の /mediamtx.yml (v1.22.1) を確認済み。
+# ここに書かない項目は v1.22.1 の既定値が使われる。
+
+logLevel: info
+logDestinations: [stdout]
+
+# --- RTSP: FFmpeg A の publish / FFmpeg B の read 用（Compose 内部のみ） ---
+rtsp: true
+rtspAddress: :8554
+rtspTransports: [tcp]
+rtspEncryption: "no"
+
+# --- LL-HLS: LiveServer のリバースプロキシからのみ利用 ---
+hls: true
+hlsAddress: :8888
+hlsEncryption: false
+hlsAlwaysRemux: true
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+# ブラウザは同一オリジンのプロキシ経由でのみアクセスするため CORS は不要。
+hlsAllowOrigins: []
+
+# --- 実験対象外のリスナーは無効化（v1.22.1 の既定ではすべて有効） ---
+rtmp: false
+webrtc: false
+srt: false
+moq: false
+# 以下は v1.22.1 の既定で無効だが、意図を明示する。
+api: false
+metrics: false
+pprof: false
+playback: false
+
+paths:
+  # 実験用パスのみ定義する。all_others を定義しないため他のパスは拒否される。
+  test:
+    source: publisher

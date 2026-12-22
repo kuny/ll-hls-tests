@@ -4,6 +4,12 @@ FFmpeg が生成する時刻入りテスト映像を RTSP で MediaMTX に送り
 Go 製 LiveServer 経由で同一オリジン配信する、Docker Compose の実験環境です。
 仕様は [CLAUDE.md](CLAUDE.md)、試験結果と観察値は [docs/experiments.md](docs/experiments.md) を参照してください。
 
+## 比較実験について
+
+このリポジトリは、合格ライン（判定条件）を中心に据えた指示で ChatGPT と Claude Code が作った版です。
+同じ LL-HLS テスト環境を、日本的な普通の仕様書（概要・構成・画面・機能・API・非機能要件）だけで Claude Code に作らせた版が [ll-hls-tests-ja](https://github.com/kuny/ll-hls-tests-ja) です。
+仕様の形でエージェントの探査と判定がどう変わるかを比べるための対になっています。
+
 ## 使い方
 
 ```sh
